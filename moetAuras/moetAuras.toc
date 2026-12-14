@@ -1,0 +1,10 @@
+## Interface: 120000, 120001, 16001
+
+## Title: moetAuras
+## Author: moet
+
+## Version: 1.0
+## Notes: Shows chosen spells in the center of raid and party frames
+## SavedVariablesPerCharacter: moetAurasCharDB
+
+moetAuras.lua
