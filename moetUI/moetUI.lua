@@ -36,28 +36,27 @@ local MICRO_BUTTONS = {
     ProfessionMicroButton,
     PlayerSpellsMicroButton,
     HousingMicroButton,
+    LegacyMicroButton,
 }
 
 local hiddenFrame = CreateFrame("FRAME")
 hiddenFrame:Hide()
 
-local function UpdatePlayerFramePosition(pFrame, tFrame)
-    if not PlayerFrame or not TargetFrame then return end
-    local anchor, _, _, x, y = PlayerFrame:GetPoint()
+local microBarsShown = false
+local optionsFrame
 
-    if anchor ~= pFrame.anchor or x ~= pFrame.x or y ~= pFrame.y then
-        PlayerFrame:ClearAllPoints()
-        PlayerFrame:SetPoint(pFrame.anchor, pFrame.x, pFrame.y)
-        PlayerFrame:SetUserPlaced(true);
+local function SetMicroBarsShown(shown)
+    microBarsShown = shown
+
+    if MicroButtonAndBagsBar then
+        for _, frame in pairs(MICRO_BUTTONS) do
+            if frame then frame:SetShown(shown) end
+        end
+        if shown and UpdateMicroButtons then UpdateMicroButtons() end
     end
 
-    anchor, _, relative, x, y = TargetFrame:GetPoint()
-
-    if anchor ~= tFrame.anchor or x ~= tFrame.x or y ~= tFrame.y then
-        TargetFrame:ClearAllPoints()
-        TargetFrame:SetPoint(tFrame.anchor, tFrame.x, tFrame.y)
-        TargetFrame:SetUserPlaced(true);
-    end
+    if MicroMenu then MicroMenu:SetShown(shown) end
+    if BagsBar then BagsBar:SetShown(shown) end
 end
 
 local function UpdateAlphasAndScale()
@@ -67,10 +66,16 @@ local function UpdateAlphasAndScale()
 end
 
 local function HideBlizzardFrames()
-    if MicroButtonAndBagsBar then MicroButtonAndBagsBar:Hide() end
+    local function KeepHidden(self)
+        if not microBarsShown then self:Hide() end
+    end
+    if MicroMenu then MicroMenu:HookScript("OnShow", KeepHidden) end
+    if BagsBar then BagsBar:HookScript("OnShow", KeepHidden) end
+
+    SetMicroBarsShown(false)
 
     if MicroButtonAndBagsBar and UpdateMicroButtons then hooksecurefunc("UpdateMicroButtons", function()
-        if not MicroButtonAndBagsBar:IsShown() then
+        if not microBarsShown then
             for _, frame in pairs(MICRO_BUTTONS) do
                 if frame then frame:Hide() end
             end
@@ -97,6 +102,60 @@ local function AnchorDungeonFinderIconToMinimap()
     return true
 end
 
+
+local raidLayoutPending = false
+
+-- Post-hook: hide the "Group N" / "Party" title and drop the gap it leaves between groups
+local function ApplyRaidGroupLayout(frame)
+    local name = frame and frame:GetName()
+    if not name or not (name:match("^CompactRaidGroup%d+$") or name == "CompactPartyFrame") then return end
+
+    if InCombatLockdown() then
+        raidLayoutPending = true
+        return
+    end
+
+    local member1 = _G[name.."Member1"]
+    if not member1 or not frame.title or member1:GetNumPoints() == 0 then return end
+
+    local titleHeight = frame.title:GetHeight()
+    frame.title:Hide()
+
+    local point, relativeTo, relativePoint, x, y = member1:GetPoint(1)
+    member1:SetPoint(point, relativeTo, relativePoint, x, y + titleHeight)
+
+    local width, height = frame:GetSize()
+    frame:SetSize(width, height - titleHeight)
+end
+
+local function ReapplyRaidGroupLayouts()
+    if not raidLayoutPending then return end
+    raidLayoutPending = false
+
+    for i = 1, (MAX_RAID_GROUPS or 8) do
+        local group = _G["CompactRaidGroup"..i]
+        if group then CompactRaidGroup_UpdateLayout(group) end
+    end
+
+    if CompactPartyFrame and CompactPartyFrame.updateLayoutFunc then
+        CompactPartyFrame:updateLayoutFunc()
+    end
+
+    if CompactRaidFrameContainer and FlowContainer_DoLayout then
+        FlowContainer_DoLayout(CompactRaidFrameContainer)
+    end
+end
+
+local function HookRaidGroupLayout()
+    if not CompactRaidGroup_UpdateLayout then return end
+    hooksecurefunc("CompactRaidGroup_UpdateLayout", ApplyRaidGroupLayout)
+
+    local regenEvent = CreateFrame("FRAME")
+    regenEvent:RegisterEvent("PLAYER_REGEN_ENABLED")
+    regenEvent:SetScript("OnEvent", ReapplyRaidGroupLayouts)
+    regenEvent:Hide()
+end
+
 local function OnLogin()
     if AnchorDungeonFinderIconToMinimap() then
         hooksecurefunc(QueueStatusButton, "SetPoint", function(self, point, relativeTo, relativePoint, xOfs, yOfs)
@@ -107,7 +166,7 @@ local function OnLogin()
         end)
     end
 
-    UpdatePlayerFramePosition(pFrame, tFrame)
+    --UpdatePlayerFramePosition(pFrame, tFrame)
     UpdateAlphasAndScale()
     HideBlizzardFrames()
     --DurabilityFrame update position
@@ -337,10 +396,56 @@ local function ClearActionBars()
     end
 end
 
+local function CreateOptionsFrame()
+    local f = CreateFrame("Frame", "moetUIOptionsFrame", UIParent, "BasicFrameTemplateWithInset")
+    f:SetSize(240, 84)
+    f:SetPoint("CENTER")
+    f:SetFrameStrata("DIALOG")
+    f:SetClampedToScreen(true)
+    f:SetMovable(true)
+    f:EnableMouse(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", f.StartMoving)
+    f:SetScript("OnDragStop", f.StopMovingOrSizing)
+
+    local title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    title:SetPoint("TOP", 0, -5)
+    title:SetText("moetUI "..ns.ADDON_VERSION)
+
+    local microButton = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+    microButton:SetSize(200, 24)
+    microButton:SetPoint("TOP", 0, -40)
+    local function UpdateMicroButtonText()
+        microButton:SetText(microBarsShown and "Hide Micro Menu & Bags" or "Show Micro Menu & Bags")
+    end
+    microButton:SetScript("OnClick", function()
+        SetMicroBarsShown(not microBarsShown)
+        UpdateMicroButtonText()
+    end)
+    microButton:SetScript("OnShow", UpdateMicroButtonText)
+    UpdateMicroButtonText()
+
+    f:Hide()
+    -- Re-hide the bars whenever the window closes so they're only visible while toggled here
+    f:SetScript("OnHide", function() SetMicroBarsShown(false) end)
+    tinsert(UISpecialFrames, f:GetName())
+    return f
+end
+
+local function ToggleOptionsFrame()
+    optionsFrame = optionsFrame or CreateOptionsFrame()
+    optionsFrame:SetShown(not optionsFrame:IsShown())
+end
+
 local function HandleSlashCommands(str)
     if not str then return end
     
-    str = string.lower(str)
+    str = strtrim(string.lower(str))
+
+    if str == "" then
+        ToggleOptionsFrame()
+        return
+    end
 
     if str == "save" then
         SaveProfile()
@@ -377,6 +482,8 @@ local function Init(self, event, name)
     -- Slash cmd
     SLASH_MOETUI1 = "/mui"
     SlashCmdList.MOETUI = HandleSlashCommands
+
+    HookRaidGroupLayout()
 
     local loginEvent = CreateFrame("FRAME")
     loginEvent:RegisterEvent("PLAYER_LOGIN")
